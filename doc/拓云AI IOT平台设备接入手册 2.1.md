@@ -380,7 +380,7 @@ Call-ID: call-987654321@{device-ip}
 CSeq: 21 INVITE
 Contact: <sip: {uid}@{device-ip}>
 Content-Type: application/sdp
-Content-Length: 235
+Content-Length: {length}
 
 v=0
 o={uid} 123456 654321 IN IP4 0.0.0.0
@@ -388,7 +388,7 @@ s=AI-Session
 c=IN IP4 0.0.0.0
 t=0 0
 m=audio 0 UDP/AI-AUDIO 
-a=lovaiot-uplink:codec=opus,frame=60,sample_rate=16000,channels=1,mcp=1,wake_up_word=你好小智
+a=lovaiot-uplink:fd=1,codec=opus,frame=60,sample_rate=16000,channels=1,mcp=1,wake_up_word=你好小智,idle_timeout=60,retransmit=off,cache_ms=0,cache_bytes=0,max_retries=0,receipt_interval_ms=0,effective_from_sequence=0,retransmit_cap=selective,max_cache_ms=5000,max_cache_bytes=65536,max_retransmit_attempts=2
 a=lovaiot-downlink:cbr=1,frame_gap=30,aggregation=1,redundant=1
 ```
 
@@ -426,9 +426,13 @@ a=lovaiot-downlink:cbr=1,frame_gap=30,aggregation=1,redundant=1
     
     *   语音通过UDP或WS(websocket)传输    
         
-7.  a=lovaiot-uplink:codec=opus,frame=60,sample\_rate=16000,channels=1,mcp=1,wake\_up\_word=你好小智
+7.  a=lovaiot-uplink:fd=1,codec=opus,frame=60,sample\_rate=16000,channels=1,mcp=1,wake\_up\_word=你好小智,...
     
-    *   自定义上行媒体扩展属性
+    *   自定义上行媒体扩展属性。
+
+    *   `idle_timeout`、`retransmit`、`cache_ms`、`cache_bytes`、`max_retries`、`receipt_interval_ms` 和 `effective_from_sequence` 表示当前上行可靠性参数。初始会话默认关闭重传，此时缓存和重试参数为 0。
+
+    *   `retransmit_cap=selective` 表示设备当前可通过 SIP `UPDATE` 启用选择性重传；`max_cache_ms`、`max_cache_bytes` 和 `max_retransmit_attempts` 是设备本次会话可接受的上限。设备不具备可用 PSRAM 或资源不足时，不携带这些能力字段。
         
 8.  **a=**lovaiot-downlink:cbr=1,frame\_gap=30,aggregation=1,redundant=1
     
@@ -497,6 +501,171 @@ Contact: <sip:{uid}@192.168.1.100:1883>
 Content-Length: 0
 
 ```
+
+#### 会话内上行媒体更新（SIP UPDATE）
+
+##### 介绍
+
+会话建立后，服务端可以在同一个 SIP dialog 内发送 `UPDATE`，动态启用、调整或关闭 UDP 上行音频的选择性重传。该能力只修改上行媒体可靠性和链路空闲参数，不重建会话，不重置 UDP sequence、加密密钥或 nonce。
+
+设备仅在资源校验和缓存预分配成功后接受更新。`200 OK` 中的 `effective_from_sequence` 表示新参数开始生效的第一个 UDP 音频序号；该序号之前的数据包不属于新的重传窗口。
+
+##### 服务端更新请求
+
+```http
+UPDATE sip:{uid}@server.lovaiot.com SIP/2.0
+Via: SIP/2.0/MQTT server.lovaiot.com;branch=z9hG4bK-update001
+From: <sip:server@server.lovaiot.com>;tag=server999
+To: <sip:{uid}@server.lovaiot.com>;tag=abc123
+Call-ID: call-987654323@{device-ip}
+CSeq: 22 UPDATE
+Content-Type: application/sdp
+Content-Length: {length}
+
+v=0
+o=server call-987654323@{device-ip} 334456 IN IP4 120.24.160.13
+s=AI-Session
+c=IN IP4 120.24.160.13
+t=0 0
+m=audio 8884 UDP/AI-AUDIO
+a=lovaiot-uplink:codec=opus,frame=60,sample_rate=16000,channels=1,idle_timeout=300,retransmit=selective,cache_ms=5000,cache_bytes=65536,max_retries=2,receipt_interval_ms=1000
+```
+
+请求约束：
+
+1. `UPDATE` 必须在已建立的会话中发送，`Call-ID`、From/To tag 与当前 dialog 一致。
+2. `Content-Type` 必须为 `application/sdp`，并携带完整 SDP，不能只发送发生变化的字段。
+3. SDP `o=` 行的 session ID 必须与 SIP `Call-ID` 一致；新的媒体配置使用递增的 session version。SIP `CSeq` 也应递增。
+4. `codec`、`frame`、`sample_rate` 和 `channels` 必须与当前上行音频配置一致；当前支持 `UDP/AI-AUDIO`。
+5. 相同 media version 与完全相同参数的重复请求按幂等请求处理；相同版本但参数不同，或者版本/CSeq 回退时返回冲突。
+
+##### 设备接受响应
+
+```http
+SIP/2.0 200 OK
+Via: SIP/2.0/MQTT server.lovaiot.com;branch=z9hG4bK-update001
+From: <sip:server@server.lovaiot.com>;tag=server999
+To: <sip:{uid}@server.lovaiot.com>;tag=abc123
+Call-ID: call-987654323@{device-ip}
+CSeq: 22 UPDATE
+Content-Type: application/sdp
+Content-Length: {length}
+
+v=0
+o={uid} call-987654323@{device-ip} 334456 IN IP4 0.0.0.0
+s=AI-Session
+c=IN IP4 0.0.0.0
+t=0 0
+m=audio 0 UDP/AI-AUDIO
+a=lovaiot-uplink:fd=1,codec=opus,frame=60,sample_rate=16000,channels=1,mcp=1,idle_timeout=300,retransmit=selective,cache_ms=5000,cache_bytes=65536,max_retries=2,receipt_interval_ms=1000,effective_from_sequence=10321,retransmit_cap=selective,max_cache_ms=5000,max_cache_bytes=65536,max_retransmit_attempts=2
+a=lovaiot-downlink:cbr=1,frame_gap=30,aggregation=1,redundant=0
+```
+
+##### 上行可靠性字段
+
+| 字段 | 方向 | 约束与说明 |
+| --- | --- | --- |
+| `idle_timeout` | 双向 | 链路空闲超时，单位秒，范围 1～3600。合法 SIP/DCP 控制、回执以及音频流量都会刷新链路活动时间。 |
+| `retransmit` | 双向 | `selective` 启用选择性重传；`off` 关闭选择性重传。 |
+| `cache_ms` | 双向 | 缓存时间窗口，单位毫秒。启用时不得小于 2000，且不得超过设备声明的 `max_cache_ms`；关闭时必须为 0。 |
+| `cache_bytes` | 双向 | 缓存字节上限。启用时必须大于 0，且不得超过 `max_cache_bytes`；关闭时必须为 0。 |
+| `max_retries` | 双向 | 每个音频帧的最大重传次数。启用时范围为 1～`max_retransmit_attempts`；关闭时必须为 0。 |
+| `receipt_interval_ms` | 双向 | 服务端回执间隔，单位毫秒。启用时范围 500～60000；关闭时应为 0。 |
+| `effective_from_sequence` | 设备→服务端 | 设备接受更新后返回的新配置生效序号。服务端请求中不依赖该字段。 |
+| `retransmit_cap` | 设备→服务端 | 当前支持的重传模式；目前取值为 `selective`。无可用重传资源时省略。 |
+| `max_cache_ms` | 设备→服务端 | 当前设备允许协商的最大缓存时间窗口。 |
+| `max_cache_bytes` | 设备→服务端 | 当前设备允许协商的最大缓存字节数，可能随可用 PSRAM 变化。 |
+| `max_retransmit_attempts` | 设备→服务端 | 当前设备允许协商的单帧最大重传次数。 |
+
+关闭选择性重传时，服务端发送新的 media version，并设置：
+
+```text
+retransmit=off,cache_ms=0,cache_bytes=0,max_retries=0,receipt_interval_ms=0
+```
+
+设备确认关闭后清零并释放重传缓存。重传缓存只保存已经完成加密的原始 UDP datagram；重传时保持原 sequence 和密文不变，不重新编码、重新加密或分配新序号。
+
+##### 更新失败响应
+
+| SIP 状态码 | 原因短语 | 场景 |
+| --- | --- | --- |
+| `409` | `Conflict` | media version 或 CSeq 回退；相同版本携带不同参数；媒体版本状态冲突。 |
+| `481` | `Call/Transaction Does Not Exist` | 当前不在会话中，或 `Call-ID` 不属于当前 dialog。 |
+| `488` | `Not Acceptable Here` | SDP 不完整、字段/范围不合法、媒体参数不匹配、设备未声明选择性重传能力、PSRAM 不足或缓存分配失败。 |
+
+失败时旧媒体参数继续生效，设备不得只提交部分新参数。
+
+##### 上行音频回执（服务端 → 设备）
+
+选择性重传启用后，服务端通过 dialog 内的 SIP `INFO` 发送 DCP 2.1 累计回执。`contiguousAcceptedThrough` 只应在对应音频已经成功写入服务端临时工作区后推进。
+
+```http
+INFO sip:{uid}@server.lovaiot.com SIP/2.0
+Via: SIP/2.0/MQTT server.lovaiot.com;branch=z9hG4bK-info-receipt001
+From: <sip:server@server.lovaiot.com>;tag=server999
+To: <sip:{uid}@server.lovaiot.com>;tag=abc123
+Call-ID: call-987654323@{device-ip}
+CSeq: 23 INFO
+Content-Type: application/json
+Content-Length: {length}
+
+{
+  "version": "2.1",
+  "type": "ack",
+  "name": "audio.uplink.receipt",
+  "params": {
+    "sessionId": "call-987654323@{device-ip}",
+    "mediaVersion": 334456,
+    "contiguousAcceptedThrough": 10320,
+    "highestSeen": 10324,
+    "missingRanges": [
+      {"from": 10321, "to": 10322}
+    ]
+  }
+}
+```
+
+字段说明：
+
+- `sessionId` 和 `mediaVersion` 必须匹配当前会话及当前媒体版本。
+- `contiguousAcceptedThrough` 是服务端已连续接收并持久化的最高序号，累计水位只能前进。
+- `highestSeen` 是服务端已观察到的最高序号，不得低于 `contiguousAcceptedThrough`。
+- `missingRanges` 是闭区间数组，按序号严格递增且不得重叠，最多 16 段；每段必须位于 `(contiguousAcceptedThrough, highestSeen]` 内。
+- 设备优先发送实时音频，并在带宽允许时插入有限数量的原 datagram 重传。
+
+设备接受回执后返回普通 SIP `200 OK`。JSON/区间非法时返回 `400 Bad Request`，Content-Type 非 `application/json` 时返回 `415 Unsupported Media Type`，会话或 media version 不匹配时返回 `409 Conflict`。
+
+##### 无法重传事件（设备 → 服务端）
+
+服务端请求的序号已经过期、不在缓存中或达到重试上限时，设备通过 SIP `INFO` 上报无法重传的区间：
+
+```http
+INFO sip:server@server.lovaiot.com SIP/2.0
+Via: SIP/2.0/UDP {device-ip};branch=z9hG4bK-info-miss001
+From: <sip:{uid}@server.lovaiot.com>;tag=abc123
+To: <sip:server@server.lovaiot.com>;tag=server999
+Call-ID: call-987654323@{device-ip}
+CSeq: 24 INFO
+Content-Type: application/json
+Content-Length: {length}
+
+{
+  "version": "2.1",
+  "type": "event",
+  "name": "audio.uplink.retransmit_miss",
+  "id": "evt-5001",
+  "timestamp": 1712141235000,
+  "params": {
+    "sessionId": "call-987654323@{device-ip}",
+    "mediaVersion": 334456,
+    "missingRanges": [
+      {"from": 10321, "to": 10322}
+    ]
+  }
+}
+```
+
+服务端收到并处理后返回普通 SIP `200 OK`。服务端不得把无法重传的区间当作静音补齐，应记录为媒体缺口并交由上层业务处理。
 
 #### 会话释放
 
